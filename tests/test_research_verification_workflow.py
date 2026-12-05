@@ -948,3 +948,28 @@ main()
             from services.api.config import settings
             settings.data_dir = original_data_dir
         h.cleanup()
+
+
+def test_csv_numeric_identity_verification_preserves_nanosecond_units(research_worker):
+    h = research_worker
+    project = h.request('POST', '/api/projects', json={
+        'name': 'Exact CSV units', 'mode': 'manual', 'goal': 'Check distinct numeric observation identities.',
+        'budget': {'max_runs': 4, 'seconds': 60, 'allow_paid': False},
+        'config': {'publication_profile': {'id': 'operational'}}})
+    content = 'tick_ns,score\n1700000000000000000,0.5\n1700000000000000001,0.6\n'
+    producer = add_node(h, project, type='experiment', title='Write numeric units', config={
+        'kind': 'experiment', 'command': [sys.executable, '-c',
+            f'from pathlib import Path; Path("observations.csv").write_text({content!r}); '
+            'Path("metrics.json").write_text(\'{"observations":2}\')']})
+    verifier = add_node(h, project, type='verification', title='Check exact identities', config={
+        'kind': 'verification', 'command': [sys.executable, '-c', 'pass'],
+        'verification': {'producer_node_id': producer['id'], 'checks': [{
+            'id': 'csv-units', 'kind': 'csv_integrity', 'source': 'observations.csv',
+            'required_columns': ['tick_ns', 'score'], 'numeric_columns': ['tick_ns', 'score'],
+            'unique_by': ['tick_ns']}]}})
+    run = h.launch(producer)
+    assert h.terminal(run)['status'] == 'completed'
+    assert h.terminal(h.launch(verifier))['status'] == 'completed'
+    result = h.request('GET', f"/api/runs/{run['id']}/verification")
+    assert result['verification_status'] == 'accepted', result
+    assert result['verifications'][0]['checks'][0]['unique_units'] == 2

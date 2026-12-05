@@ -595,3 +595,89 @@ def test_comparison_missing_and_difference_checks_aggregate_without_vacuity(work
     assert check_contract(contract(numeric(), missing), producer, verifier)['verification_status'] == 'inconclusive'
     write_json(verifier / 'metrics.json', {'score': 5})
     assert check_contract(contract(numeric(), missing), producer, verifier)['verification_status'] == 'rejected'
+
+
+@pytest.mark.parametrize('kind', ['csv_integrity', 'csv_coverage'])
+def test_csv_exact_numeric_identities_keep_adjacent_large_integers(workspaces, kind):
+    producer, verifier = workspaces
+    ids = [1700000000000000000, 1700000000000000001]
+    (producer / 'observations.csv').write_text('tick_ns,score\n' + ''.join(f'{n},0.5\n' for n in ids))
+    check = csv_check(kind=kind, required_columns=['tick_ns', 'score'],
+                      unique_by=['tick_ns'], numeric_columns=['tick_ns', 'score'],
+                      expected=[{'tick_ns': n, 'score': .5} for n in ids])
+    if kind == 'csv_integrity':
+        check.pop('expected')
+    result = check_contract(contract(check), producer, verifier)
+    assert result['verification_status'] == 'accepted', result
+    assert result['checks'][0]['unique_units'] == 2
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize('spelling', ['1700000000000000001.0', '1.700000000000000001e18'])
+def test_csv_exact_numeric_identities_reject_equivalent_spellings(workspaces, spelling):
+    producer, verifier = workspaces
+    (producer / 'observations.csv').write_text(f'tick_ns,score\n1700000000000000001,0.5\n{spelling},0.6\n')
+    check = csv_check(kind='csv_integrity', required_columns=['tick_ns', 'score'],
+                      unique_by=['tick_ns'], numeric_columns=['tick_ns', 'score'])
+    check.pop('expected')
+    result = check_contract(contract(check), producer, verifier)
+    assert result['verification_status'] == 'rejected'
+    assert result['checks'][0]['unique_units'] == 1
+    assert 'unique_statistical_unit' in json.dumps(result, allow_nan=False)
+
+
+def test_csv_exact_numeric_identities_coverage_reports_wrong_large_id(workspaces):
+    producer, verifier = workspaces
+    (producer / 'observations.csv').write_text('tick_ns,score\n1700000000000000001,0.5\n')
+    check = csv_check(required_columns=['tick_ns', 'score'], unique_by=['tick_ns'],
+                      numeric_columns=['tick_ns', 'score'], expected=[{'tick_ns': 1700000000000000000}])
+    result = check_contract(contract(check), producer, verifier)
+    assert result['verification_status'] == 'rejected'
+    assert len(result['checks'][0]['missing']) == 1
+    assert len(result['checks'][0]['unexpected']) == 1
+    json.dumps(result, allow_nan=False)
+
+
+def test_csv_exact_numeric_identities_expected_equivalent_values_are_duplicates():
+    check = csv_check(required_columns=['tick_ns', 'score'], unique_by=['tick_ns'],
+                      numeric_columns=['tick_ns', 'score'], expected=[{'tick_ns': 1}, {'tick_ns': 1.0}])
+    with pytest.raises(ValueError, match='duplicate statistical units'):
+        validate_contract(contract(check))
+
+
+@pytest.mark.parametrize('spelling', ['1700000000000000001.0', '1.700000000000000001e18'])
+def test_csv_exact_numeric_identities_coverage_accepts_equivalent_spelling(workspaces, spelling):
+    producer, verifier = workspaces
+    (producer / 'observations.csv').write_text(f'tick_ns,score\n{spelling},0.5\n')
+    check = csv_check(required_columns=['tick_ns', 'score'], unique_by=['tick_ns'],
+                      numeric_columns=['tick_ns', 'score'], expected=[{'tick_ns': 1700000000000000001, 'score': .5}])
+    result = check_contract(contract(check), producer, verifier)
+    assert result['verification_status'] == 'accepted', result
+
+
+@pytest.mark.parametrize('values', [
+    ['1234567890123456789012345678901', '1234567890123456789012345678902'],
+    ['0', '-0.0'], ['1e-400', '2e-400'],
+])
+def test_csv_exact_numeric_identities_do_not_round_to_decimal_context(workspaces, values):
+    producer, verifier = workspaces
+    (producer / 'observations.csv').write_text('tick_ns,score\n' + ''.join(f'{n},0.5\n' for n in values))
+    check = csv_check(kind='csv_integrity', required_columns=['tick_ns', 'score'],
+                      unique_by=['tick_ns'], numeric_columns=['tick_ns', 'score'])
+    check.pop('expected')
+    result = check_contract(contract(check), producer, verifier)
+    duplicate = values == ['0', '-0.0']
+    assert result['verification_status'] == ('rejected' if duplicate else 'accepted'), result
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity', '1e400', 'invalid'])
+def test_csv_exact_numeric_identities_reject_nonfinite_or_invalid(workspaces, value):
+    producer, verifier = workspaces
+    (producer / 'observations.csv').write_text(f'tick_ns,score\n{value},0.5\n')
+    check = csv_check(kind='csv_integrity', required_columns=['tick_ns', 'score'],
+                      unique_by=['tick_ns'], numeric_columns=['tick_ns', 'score'])
+    check.pop('expected')
+    result = check_contract(contract(check), producer, verifier)
+    assert result['verification_status'] == 'rejected'
+    json.dumps(result, allow_nan=False)

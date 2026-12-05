@@ -200,7 +200,7 @@ def validate_contract(contract):
                             raise ValueError('Expected labels must be explicit scalar identities')
                         elif isinstance(value, (int, float)) and not math.isfinite(value):
                             raise ValueError('Expected labels must be finite')
-                    identity = tuple(_csv_expected(cell[column], column in check['numeric_columns']) for column in check['unique_by'])
+                    identity = tuple(_csv_expected(cell[column], column in check['numeric_columns'], identity=True) for column in check['unique_by'])
                     if identity in identities:
                         raise ValueError('Expected matrix contains duplicate statistical units')
                     identities.add(identity)
@@ -391,8 +391,24 @@ def _bytes(check, producer, verifier):
             'verification_scope': 'Actual full-file byte equality; no content digest, artifact freeze or independent implementation claim'}
 
 
-def _csv_expected(value, numeric):
-    return format(float(value), '.17g') if numeric else str(value)
+def _csv_expected(value, numeric, *, identity=False):
+    if not numeric:
+        return str(value)
+    if not identity:
+        return format(float(value), '.17g')
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError('CSV numeric identities must be finite')
+    # Strip insignificant zeros without Decimal.normalize(), which rounds using
+    # the active decimal context. Keep a compact, JSON-safe exact key.
+    if not number:
+        return '0'
+    sign, digits, exponent = number.as_tuple()
+    digits = list(digits)
+    while digits[-1] == 0:
+        digits.pop()
+        exponent += 1
+    return ('-' if sign else '') + ''.join(map(str, digits)) + 'e' + str(exponent)
 
 
 def _read_csv(path):
@@ -434,7 +450,7 @@ def _csv(check, producer, verifier):
                 if not math.isfinite(value):
                     issues.append({'check': 'finite_numeric', 'row': index, 'column': column, 'actual': _safe_value(value)})
                     continue
-                parsed[column] = format(value, '.17g')
+                parsed[column] = _csv_expected(row[column], True, identity=column in check['unique_by'])
             else:
                 parsed[column] = value
         identity = tuple(parsed.get(column) for column in check['unique_by'])
@@ -447,14 +463,14 @@ def _csv(check, producer, verifier):
         issues.append({'check': 'unique_statistical_unit', 'duplicates': duplicates})
     missing, unexpected, incompatible = [], [], []
     if check.get('expected') is not None:
-        expected = {tuple(_csv_expected(cell[column], column in check['numeric_columns']) for column in check['unique_by']): cell
+        expected = {tuple(_csv_expected(cell[column], column in check['numeric_columns'], identity=True) for column in check['unique_by']): cell
                     for cell in check['expected']}
         missing = [deepcopy(cell) for identity, cell in expected.items() if identity not in identities]
         unexpected = [dict(zip(check['unique_by'], identity)) for identity in identities if identity not in expected]
         for identity, cell in expected.items():
             for index in identities.get(identity, []):
                 for column, value in cell.items():
-                    wanted = _csv_expected(value, column in check['numeric_columns'])
+                    wanted = _csv_expected(value, column in check['numeric_columns'], identity=column in check['unique_by'])
                     if normalized[index].get(column) != wanted:
                         incompatible.append({'row': index, 'identity': dict(zip(check['unique_by'], identity)),
                                              'column': column, 'expected': value, 'actual': rows[index].get(column)})
